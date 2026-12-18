@@ -741,6 +741,10 @@ def done_text(r: dict, state: str) -> str:
         t += "⏳ Очікує підтвердження бригадира\n"
     elif state == "auto":
         t += f"🤖 Закрито автоматично {fmt_dt(now_kyiv())} (бригадир не підтвердив)\n"
+    elif state == "manual":
+        t += f"🗂 Закрито вручну {fmt_dt(now_kyiv())}\n"
+    elif state == "cancel":
+        t = f"🚫 СКАСОВАНО | {r.get('request_id', '')}\n🗂 {fmt_dt(now_kyiv())}\n"
     else:
         t += f"👍 Підтверджено бригадиром {fmt_dt(now_kyiv())}\n"
     t += "\n" + task_text(r)
@@ -1810,11 +1814,103 @@ async def background_loop(app):
         try:
             now = now_kyiv()
             await periodic_reports(app, now)
+            await sync_manual_closes(app)
             if is_work_time():
                 await check_requests(app)
         except Exception as e:
             logger.error(f"background loop: {e}")
         await asyncio.sleep(300)
+
+
+# ============ РУЧНЕ ЗАКРИТТЯ (статус змінено в таблиці) ============
+FINAL_MANUAL = {ST_DONE.lower(), ST_AUTO.lower(), "скасовано"}
+
+async def sync_manual_closes(app):
+    """Якщо в таблиці вручну поставили «Виконано» / «Виконано (авто)» / «Скасовано» —
+    прибираємо заявку з «Активних», переносимо у «Виконані», чистимо картки."""
+    for r in all_records():
+        st  = str(r.get("status", "")).strip().lower()
+        rid = r.get("request_id", "")
+        if st not in FINAL_MANUAL:
+            continue
+        active = str(r.get("message_id_group", "")).strip()
+        waiting_unconfirmed = r.get("done_msg_id") and not r.get("confirmed_at")
+        if not active and not waiting_unconfirmed:
+            continue
+        try:
+            state = "cancel" if st == "скасовано" else "manual"
+            if active and active != "0":
+                legacy_sklad = str(r.get("v2", "")) != "1" and r.get("department") == "Склад"
+                if not legacy_sklad:
+                    try:
+                        await app.bot.delete_message(chat_id=GROUP_CHAT_ID, message_id=int(active))
+                    except Exception:      # старше 48 год — видалити не можна, тоді редагуємо
+                        await _edit_any(app.bot, GROUP_CHAT_ID, active, f"🗂 {rid} — закрито вручну",
+                                        is_media=r.get("group_is_media") == "1")
+            fields = {"message_id_group": "", "confirmed_at": fmt_dt(now_kyiv()), "updated_at": fmt_dt(now_kyiv())}
+            if r.get("done_msg_id"):
+                r.update(fields)
+                await done_mark(app.bot, r, state)
+            else:
+                msg = await app.bot.send_message(chat_id=GROUP_CHAT_ID, text=done_text(r, state),
+                                                 message_thread_id=GROUP_TOPIC_DONE)
+                fields["done_msg_id"] = msg.message_id
+            r.update({k: str(v) for k, v in fields.items()})
+            update_fields(rid, fields)
+            await staff_cards_delete(app.bot, r)
+            if r.get("mgr_msg_id"):
+                await master_card_delete(app.bot, r)
+            if str(r.get("v2", "")) == "1":
+                mid = str(r.get("chat_id_master", ""))
+                if mid.lstrip("-").isdigit():
+                    await screen_for(app, int(mid), f"{'🚫' if state == 'cancel' else '✅'} Заявку {rid} "
+                                                    f"{'скасовано' if state == 'cancel' else 'закрито'} МТЗ.")
+            await asyncio.sleep(2)
+        except Exception as e:
+            logger.error(f"sync_manual_closes {rid}: {e}")
+
+async def close_cmd(update: Update, context):
+    """/close REQ-0123 [коментар] — закрити заявку вручну"""
+    if (update.effective_user.username or "") != ADMIN_USERNAME:
+        return
+    if not context.args:
+        return await screen(update, context, "Формат: /close REQ-0123 коментар")
+    rid, comment = context.args[0].upper(), " ".join(context.args[1:]) or "Закрито адміном"
+    r = get_row(rid)
+    if not r:
+        return await screen(update, context, f"Заявку {rid} не знайдено.")
+    fields = {"status": ST_DONE, "manager_comment": r.get("manager_comment") or comment,
+              "logist_name": r.get("logist_name") or ADMIN_NAME, "responded_at": r.get("responded_at") or fmt_dt(now_kyiv())}
+    update_fields(rid, fields)
+    await screen(update, context, f"⏳ {rid}: закриваю…")
+    await sync_manual_closes(context.application)
+    await screen(update, context, f"✅ {rid} закрито і перенесено у «Виконані».")
+
+async def cleanup_cmd(update: Update, context):
+    """/cleanup 01.12.2026 — закрити всі відкриті заявки, подані ДО цієї дати"""
+    if (update.effective_user.username or "") != ADMIN_USERNAME:
+        return
+    try:
+        cutoff = datetime.strptime(context.args[0], "%d.%m.%Y")
+    except Exception:
+        return await screen(update, context, "Формат: /cleanup 01.12.2026 — закриє всі відкриті заявки, подані до цієї дати")
+    targets = [r for r in all_records()
+               if str(r.get("status", "")).lower() in OPEN_STATUSES | {ST_WAIT.lower()}
+               and (parse_dt(r.get("created_at")) or datetime.max) < cutoff]
+    await screen(update, context, f"⏳ Закриваю {len(targets)} заявок, поданих до {context.args[0]}… (кілька хвилин)")
+
+    async def run():
+        for r in targets:
+            update_fields(r["request_id"], {"status": ST_AUTO,
+                                            "manager_comment": r.get("manager_comment") or "Архівне закриття адміном"})
+            await asyncio.sleep(1.5)
+        await sync_manual_closes(context.application)
+        try:
+            await context.bot.send_message(chat_id=update.effective_chat.id,
+                                           text=f"✅ Очищення завершено: закрито {len(targets)} заявок.")
+        except Exception:
+            pass
+    asyncio.create_task(run())
 
 # ============ МІГРАЦІЯ СТАРИХ ЗАЯВОК ============
 def route_legacy(r: dict) -> str:
@@ -2024,6 +2120,8 @@ def build_app(builder=None):
     app.add_handler(CommandHandler("open",     all_open))
     app.add_handler(CommandHandler("report",   report_cmd))
     app.add_handler(CommandHandler("migrate",  migrate_cmd))
+    app.add_handler(CommandHandler("close",    close_cmd))
+    app.add_handler(CommandHandler("cleanup",  cleanup_cmd))
     app.add_handler(CommandHandler("pushmenu", push_menu))
     app.add_handler(CommandHandler("skip",     staff_skip))
 
