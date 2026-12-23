@@ -46,10 +46,10 @@ STRUCTURE = {
         "🏗 Метал":            "@Yuliia_lohanets",
     },
     "Підряд": {
-        "🧴 Шкіра / Тканина":      "@B_DH_1",
+        "🧴 Шкіра / Тканина":      "@DeNi_RiSe_W",
         "🎨 Порошкове фарбування": "@Ievgenanosov",
         "🪵 Шпонування":           "@TsapiukM",
-        "🪨 Камінь":               "@B_DH_1",
+        "🪨 Камінь":               "@DeNi_RiSe_W",
         "🗜 Прес / Склеювання":    "@TsapiukM",
         "🔩 Метал (обробка)":      "@Ievgenanosov",
         "🌲 Дерево / Масив":       "@Ievgenanosov",
@@ -70,18 +70,18 @@ DATES_SUB = {
         "🏗 Метал":            "@Yuliia_lohanets",
     },
     "🛠 Послуги/Підряд": {
-        "🧴 Шкіра / Тканина":      "@B_DH_1",
+        "🧴 Шкіра / Тканина":      "@DeNi_RiSe_W",
         "🎨 Порошкове фарбування": "@Ievgenanosov",
         "🪵 Шпонування":           "@TsapiukM",
-        "🪨 Камінь":               "@B_DH_1",
+        "🪨 Камінь":               "@DeNi_RiSe_W",
         "🗜 Прес / Склеювання":    "@TsapiukM",
         "🔩 Метал (обробка)":      "@Ievgenanosov",
         "🌲 Дерево / Масив":       "@Ievgenanosov",
     },
 }
 
-DATES_TAG = "@TsapiukM @Ievgenanosov @Yuliia_lohanets @B_DH_1"
-COMP_TAG  = "@B_DH_1"
+DATES_TAG = "@TsapiukM @Ievgenanosov @Yuliia_lohanets @DeNi_RiSe_W"
+COMP_TAG  = "@DeNi_RiSe_W"
 
 REPLY_HINT = {
     "Склад":       "Вкажіть у відповіді: N видаткової накладної",
